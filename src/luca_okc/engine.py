@@ -167,9 +167,7 @@ def build_okc_voucher(
             )
             continue
 
-        sadece_20 = (
-            dev.kdv_20_dahil > ZERO and dev.kdv_1_dahil == ZERO and dev.kdv_10_dahil == ZERO
-        )
+        sadece_20 = dev.kdv_20_dahil > ZERO and dev.kdv_1_dahil == ZERO and dev.kdv_10_dahil == ZERO
         pos_hesap = config.pos_sadece_20 if sadece_20 else config.pos_diger
         bolum = config.pos_sadece_20_etiket if sadece_20 else config.pos_diger_etiket
 
