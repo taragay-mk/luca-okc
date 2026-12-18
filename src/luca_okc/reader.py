@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import csv
+import math
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
+from openpyxl import load_workbook
 
 TWO_PLACES = Decimal("0.01")
 ZERO = Decimal("0.00")
@@ -53,7 +55,7 @@ def _norm(val: Any) -> str:
 
 
 def parse_decimal(value: Any) -> Decimal:
-    if value is None or (isinstance(value, float) and pd.isna(value)):
+    if value is None or (isinstance(value, float) and math.isnan(value)):
         return ZERO
     if isinstance(value, Decimal):
         return value.quantize(TWO_PLACES)
@@ -78,38 +80,69 @@ def parse_decimal(value: Any) -> Decimal:
         return ZERO
 
 
-def _map_columns(columns: list[Any]) -> dict[str, Any]:
-    found: dict[str, Any] = {}
-    for col in columns:
+def _cell(row: list[Any], idx: int) -> Any:
+    return row[idx] if idx < len(row) else None
+
+
+def _map_columns(columns: list[Any]) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for idx, col in enumerate(columns):
         norm = _norm(col)
         for canonical, aliases in COL_ALIASES.items():
             if canonical not in found and norm in aliases:
-                found[canonical] = col
+                found[canonical] = idx
     return found
+
+
+def _read_csv_rows(path: Path) -> list[list[Any]]:
+    with path.open("r", encoding="utf-8-sig", newline="") as fh:
+        sample = fh.read(4096)
+        if not sample:
+            return []
+        fh.seek(0)
+        try:
+            dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+        except csv.Error:
+            dialect = csv.excel
+        return [list(row) for row in csv.reader(fh, dialect)]
+
+
+def _read_excel_rows(path: Path) -> list[list[Any]]:
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        if not wb.sheetnames:
+            return []
+        sheet = "OKC Bildirimleri" if "OKC Bildirimleri" in wb.sheetnames else wb.sheetnames[0]
+        ws = wb[sheet]
+        return [list(row) for row in ws.iter_rows(values_only=True)]
+    finally:
+        wb.close()
 
 
 def read_ivd_okc(path: Path) -> list[OkcDeviceRow]:
     """İVD ÖKC Excel ('OKC Bildirimleri' sekmesi veya ilk sekme) ya da CSV dosyasını okur."""
-    if path.suffix.lower() == ".csv":
-        df = pd.read_csv(path, sep=None, engine="python", encoding="utf-8-sig", dtype=str)
-    else:
-        xl = pd.ExcelFile(path)
-        sheet = "OKC Bildirimleri" if "OKC Bildirimleri" in xl.sheet_names else xl.sheet_names[0]
-        df = pd.read_excel(xl, sheet_name=sheet, dtype=object)
+    suffix = path.suffix.lower()
+    if suffix == ".xls":
+        raise ValueError(
+            f"Eski .xls formatı desteklenmiyor: {path}. "
+            "Lütfen dosyayı önce .xlsx formatına dönüştürün."
+        )
+    raw_rows = _read_csv_rows(path) if suffix == ".csv" else _read_excel_rows(path)
+    columns = raw_rows[0] if raw_rows else []
+    data_rows = raw_rows[1:] if len(raw_rows) > 1 else []
 
-    col_map = _map_columns(list(df.columns))
+    col_map = _map_columns(columns)
     required = {"donem", "toplam_satis", "toplam_kdv", "nakit", "pos"}
     missing = required - set(col_map.keys())
     if missing:
         raise ValueError(
-            f"Gerekli İVD ÖKC sütunları bulunamadı: {sorted(missing)}. "
-            f"Mevcut sütunlar: {list(df.columns)}"
+            f"Gerekli İVD ÖKC sütunları bulunamadı: {sorted(missing)}. Mevcut sütunlar: {columns}"
         )
 
     rows: list[OkcDeviceRow] = []
     cihaz_idx = 0
-    for _, r in df.iterrows():
-        donem = str(r[col_map["donem"]] or "").strip()
+    for r in data_rows:
+        donem = str(_cell(r, col_map["donem"]) or "").strip()
         if not donem or donem.lower() in ("nan", "toplam", "genel toplam"):
             continue
         cihaz_idx += 1
@@ -118,18 +151,24 @@ def read_ivd_okc(path: Path) -> list[OkcDeviceRow]:
                 cihaz_no=cihaz_idx,
                 donem=donem,
                 kdv_1_dahil=(
-                    parse_decimal(r[col_map["kdv_1_dahil"]]) if "kdv_1_dahil" in col_map else ZERO
+                    parse_decimal(_cell(r, col_map["kdv_1_dahil"]))
+                    if "kdv_1_dahil" in col_map
+                    else ZERO
                 ),
                 kdv_10_dahil=(
-                    parse_decimal(r[col_map["kdv_10_dahil"]]) if "kdv_10_dahil" in col_map else ZERO
+                    parse_decimal(_cell(r, col_map["kdv_10_dahil"]))
+                    if "kdv_10_dahil" in col_map
+                    else ZERO
                 ),
                 kdv_20_dahil=(
-                    parse_decimal(r[col_map["kdv_20_dahil"]]) if "kdv_20_dahil" in col_map else ZERO
+                    parse_decimal(_cell(r, col_map["kdv_20_dahil"]))
+                    if "kdv_20_dahil" in col_map
+                    else ZERO
                 ),
-                toplam_satis=parse_decimal(r[col_map["toplam_satis"]]),
-                toplam_kdv=parse_decimal(r[col_map["toplam_kdv"]]),
-                nakit=parse_decimal(r[col_map["nakit"]]),
-                pos=parse_decimal(r[col_map["pos"]]),
+                toplam_satis=parse_decimal(_cell(r, col_map["toplam_satis"])),
+                toplam_kdv=parse_decimal(_cell(r, col_map["toplam_kdv"])),
+                nakit=parse_decimal(_cell(r, col_map["nakit"])),
+                pos=parse_decimal(_cell(r, col_map["pos"])),
             )
         )
 
